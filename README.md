@@ -17,6 +17,14 @@ It is this bug if you see all of these:
 - in that thread's stack: `szone_pressure_relief`, `malloc_zone_pressure_relief`, `malloc_memory_event_handler`
 
 The same signature has been reported on the Sky Community forum with Sky Go 26.1.3 to 26.3.3 on macOS 26 and 27.
+
+The fix also covers a second crash, seen at every launch, a few seconds after the window appears:
+
+- `Code Type: X86-64 (Translated)`
+- `Exception Type: EXC_BAD_ACCESS (SIGSEGV)` with `KERN_INVALID_ADDRESS at 0x0000000200000003` or
+  `0x0000000400000003`
+- `Triggered by Thread: …, Dispatch Queue: com.apple.MenuBarItemClientSession`
+- in that thread's stack: frames in `MenuBarClientCore` directly under the crashing frame
 It is not the crash *at launch* that many Macs, Intel ones included, hit with 26.3.2 around 24 October 2026:
 that one has a different stack (`NSButtonCell`) and this fix does not address it.
 Reinstalling Sky Go, clearing its data or reinstalling Rosetta does not help.
@@ -38,12 +46,23 @@ seconds to an hour after launch, more often when the Mac is short of memory.
   The app bundle and its signature stay untouched, so Sky Go updates keep working.
 - It also passes Chromium's `--disable-layer-tree-host-memory-pressure`, which stops the page from going grey after
   a memory-pressure event.
+- **`src/blocktramp.c`**: for the launch crash. Methods that the system implements with
+  `imp_implementationWithBlock` (for example the menu bar proxy `BSXPCServiceConnectionProxy<MBMenuBarItemXPCServer>`
+  and AppKit's `NSViewBackingLayer`) are called through trampolines from `libobjc-trampolines`. In the affected
+  Sky Go process the data slot such a trampoline jumps through holds garbage, so the first call into one crashes.
+  The library replaces `imp_implementationWithBlock`, `imp_getBlock` and `imp_removeBlock` in the Sky Go main process
+  with small x86_64 stubs in its own executable memory (Sky Go's signature allows JIT memory), so these
+  trampolines are not used. Other processes get the original functions.
 - **`install.sh`**: builds the library and creates **Sky Go Fix.app** in `~/Applications`, which you open instead of
   the normal Sky Go icon.
 
 Results on one Mac (Apple M4 Pro, 24 GB): before, 6 crashes in about 5 hours. Since then, three weeks of use,
 16 launches, 35 memory-pressure events intercepted and no Sky Go crash, including after Sky Go auto-updated from
 26.2.4 to 26.3.3 and macOS from 27.0.1 to 27.2.
+
+Launch crash on another Mac (MacBook Pro M1, 16 GB, Sky Go 26.1.2): every launch crashed after 3 to 10 seconds,
+on macOS 27.0.1 and again after updating to 27.2.1, with or without the memory-pressure part. With
+`src/blocktramp.c` Sky Go starts and stays open.
 
 ## Requirements
 
@@ -92,6 +111,9 @@ This removes Sky Go Fix.app, the installed files and the log. Sky Go itself is n
 - If the Mac is very short of memory (tens of GB in swap), Sky Go can still pause for 30–60 seconds. That is the
   system paging, not a crash; closing heavy apps helps.
 - Only the Sky Go main process is covered, because every crash observed was there.
+- The launch-crash part only replaces trampolines created after the library has loaded, which is before Sky Go's
+  own code runs. Why the original trampolines are broken in this process is not known; the replacement works
+  around it.
 - Sky Go needs Rosetta 2, which Apple has announced will be limited after macOS 27.
 
 ## Troubleshooting
@@ -110,6 +132,8 @@ This removes Sky Go Fix.app, the installed files and the log. Sky Go itself is n
 ./build.sh
 SKYGO_SHIM_FORCE=1 DYLD_INSERT_LIBRARIES="$PWD/build/libskygo_nopressure.dylib" ./build/probe --direct
 cat ~/Library/Logs/skygo-nopressure.log   # expect two "swallowed" lines from the probe
+SKYGO_SHIM_FORCE=1 DYLD_INSERT_LIBRARIES="$PWD/build/libskygo_nopressure.dylib" ./build/tramptest
+# expect "stub: shim" and only "ok" lines; without the variables it runs on libobjc's trampolines
 ```
 
 `build/probe` is x86_64-only, so it runs under Rosetta like Sky Go. Run it directly: `arch -x86_64` is a protected
