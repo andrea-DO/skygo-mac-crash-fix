@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the x86_64 shim (Sky Go runs translated by Rosetta) and the test probe into build/.
+# Build the x86_64 shim (Sky Go runs translated by Rosetta) and the test programs into build/.
 set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p build
@@ -9,8 +9,10 @@ compile() {  # $1: SDK path, or empty for the default one
     local sys=()
     [ -n "$1" ] && sys=(-isysroot "$1")
     clang ${sys[@]+"${sys[@]}"} -arch x86_64 -dynamiclib -O2 -Wall -Wextra -mmacosx-version-min=10.13 \
-        -o build/libskygo_nopressure.dylib src/nopressure.c &&
-        clang ${sys[@]+"${sys[@]}"} -arch x86_64 -O1 -Wall -o build/probe test/probe.c
+        -o build/libskygo_nopressure.dylib src/nopressure.c src/blocktramp.c -lobjc &&
+        clang ${sys[@]+"${sys[@]}"} -arch x86_64 -O1 -Wall -o build/probe test/probe.c &&
+        clang ${sys[@]+"${sys[@]}"} -arch x86_64 -O1 -Wall -fobjc-arc -mmacosx-version-min=10.13 \
+            -framework Foundation -o build/tramptest test/tramptest.m
 }
 
 # Some Command Line Tools releases ship an SDK whose .tbd files the linker rejects
@@ -26,5 +28,5 @@ elif ! compile "" 2>/dev/null; then
     compile "$XCODE_SDK"
 fi
 
-codesign --force -s - build/libskygo_nopressure.dylib build/probe
+codesign --force -s - build/libskygo_nopressure.dylib build/probe build/tramptest
 lipo -info build/libskygo_nopressure.dylib
